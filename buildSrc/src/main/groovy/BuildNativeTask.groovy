@@ -29,24 +29,35 @@ class BuildNativeTask extends DefaultTask{
         }
     }
 
+    /**
+     * Native libraries laid out for Android packaging: {@code jniLibs/<abi>/lib<name>.so}.
+     */
+    @Internal
+    Directory getAndroidJniLibsDir(){
+        return project.layout.projectDirectory.dir("src/main/jniLibs")
+    }
+
+    RegularFile androidJniLibFile(String target){
+        def abi = Utils.androidAbi(target)
+        if(abi == null){
+            return null
+        }
+        return androidJniLibsDir.file("$abi/lib$libName.${libExt(target)}")
+    }
+
     @InputFiles
     FileCollection additionalCFiles = project.files()
 
     @InputFiles
     List<Directory> additionalIncludeDirs = []
 
-    @InputFile
+    // Zig is not needed for Android targets, so this file may not exist
+    @Internal
     RegularFile zigExe
 
     @Input
     List<String> getTargets(){
-        def props = (String) project.rootProject.properties.get("treeSitterTargets")
-        if(props == null){
-            throw new GradleException("Can't find `treeSitterTargets` in gradle.properties")
-        }
-        props.split(",").collect() { target ->
-            target.trim()
-        }
+        return Utils.treeSitterTargets(project).toList()
     }
 
     @Input
@@ -77,16 +88,18 @@ class BuildNativeTask extends DefaultTask{
 
     @OutputFiles
     FileCollection getJniLibFiles(){
-        def props = (String) project.rootProject.properties.get("treeSitterTargets")
-        if(props == null){
-            throw new GradleException("Can't find `treeSitterTargets` in gradle.properties")
-        }
-        def files = targets.collect() { target ->
-            jniOutDir.file("$target-$libName.${libExt(target)}")
-        }
-        return project.files(files)
+        return project.files(targets.collect { outputFile(it) })
     }
 
+    /**
+     * Compiler output for a target: Android libraries go to the jniLibs layout
+     * ({@code jniLibs/<abi>/lib<name>.so}), everything else into the resources
+     * directory that desktop JARs load from.
+     */
+    RegularFile outputFile(String target){
+        def androidFile = androidJniLibFile(target)
+        return androidFile != null ? androidFile : jniOutDir.file("$target-$libName.${libExt(target)}")
+    }
 
     @Internal
     Directory getJniCDir(){
@@ -144,11 +157,6 @@ class BuildNativeTask extends DefaultTask{
         }
     }
 
-    RegularFile jniOutFile(String target, String name){
-        String ext = libExt(target)
-        return jniOutDir.file("$target-$name.$ext")
-    }
-
     BuildNativeTask(){
         description = "Build parser native modules"
         group = "build"
@@ -159,7 +167,8 @@ class BuildNativeTask extends DefaultTask{
         jniOutDir.asFile.mkdirs()
         targets.each {target ->
             def jniMdIncludeDir = getJniMdInclude(target)
-            def jniOutFile = Utils.jniOutFile(project, target, libName)
+            def outFile = outputFile(target)
+            outFile.asFile.parentFile.mkdirs()
 
             def cmd = []
             cmd.addAll(this.compilerArgsForTarget(target))
@@ -172,7 +181,7 @@ class BuildNativeTask extends DefaultTask{
                     "-I", srcDir.dir("lib/include"),
                     "-I", jniIncludeDir,
                     "-I", jniMdIncludeDir,
-                    "-o", jniOutFile
+                    "-o", outFile
             ])
             additionalIncludeDirs.forEach { f ->
                 cmd.add("-I")
@@ -181,6 +190,11 @@ class BuildNativeTask extends DefaultTask{
             cmd.addAll(jniCFiles)
             cmd.addAll(parserCFiles)
             cmd.addAll(additionalCFiles)
+            if(Utils.androidAbi(target) != null){
+                // NDK r28+ aligns 16 KB by default; older NDKs (the pinned r27c)
+                // need these flags, and passing them is harmless on r28+.
+                cmd.addAll(["-Wl,-z,max-page-size=16384", "-Wl,-z,common-page-size=16384"])
+            }
             project.exec{
                 workingDir jniCDir
                 commandLine(cmd)
@@ -190,7 +204,7 @@ class BuildNativeTask extends DefaultTask{
     }
 
     List<Object> compilerArgsForTarget(String target) {
-        if (!target.contains("android")) {
+        if (Utils.androidAbi(target) == null) {
             return [zigExe, "c++", "-target", target]
         }
 
@@ -202,7 +216,7 @@ class BuildNativeTask extends DefaultTask{
                     ? "darwin-x86_64"
                     : "linux-x86_64"
         def apiLevel = project.findProperty("androidApiLevel") ?: "21"
-        def compilerName = "aarch64-linux-android${apiLevel}-clang${osName.contains("win") ? ".cmd" : ""}"
+        def compilerName = "${target}${apiLevel}-clang${osName.contains("win") ? ".cmd" : ""}"
         def compiler = new File(
                 ndkDir,
                 "toolchains/llvm/prebuilt/${hostTag}/bin/${compilerName}"

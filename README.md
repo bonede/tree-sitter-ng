@@ -64,10 +64,61 @@ class Main {
 - aarch64-macos
 - x86_64-linux
 - aarch64-linux
-- aarch64-linux-android
+- android: arm64-v8a, armeabi-v7a, x86, x86_64
 
-# Android native builds
-Android native builds use the Android NDK compiler. If `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT`, `ANDROID_HOME`, or `ANDROID_SDK_ROOT` points to an installed NDK, the build uses it. Otherwise, Gradle downloads the NDK version configured by `androidNdkVersion` in `gradle.properties` into the root `build/android-ndk` directory.
+# Android
+Native builds use the installed NDK (`ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT`,
+`ANDROID_HOME` or `ANDROID_SDK_ROOT`), or download `androidNdkVersion` into
+`build/android-ndk`. Android targets do not need Zig.
+
+```bash
+# All four ABIs, Android only
+./gradlew :tree-sitter:buildNative -PandroidAbis=arm64-v8a,armeabi-v7a,x86,x86_64
+./gradlew :tree-sitter:androidAar -PandroidAbis=arm64-v8a,armeabi-v7a,x86,x86_64
+```
+
+`-PandroidAbis` builds only the listed ABIs; without it the desktop targets from
+`treeSitterTargets` are built as well. Libraries are 16 KB aligned and written to
+`src/main/jniLibs/<abi>/lib<name>.so`; the AAR is written to
+`tree-sitter/build/android-aar/tree-sitter-android-<version>.aar`. NDK r28+
+aligns 16 KB by default; the build passes the linker flags as well so the pinned
+r27c and older NDKs produce the same binaries.
+
+Android cannot load libraries extracted into the application data directory, so
+`NativeUtils.loadLib` uses `System.loadLibrary` and the libraries must be packaged
+in the APK.
+
+## Core library
+```groovy
+implementation 'io.github.bonede:tree-sitter-android:$VERSION'
+```
+The AAR contains the native libraries and consumer ProGuard rules and depends on
+`io.github.bonede:tree-sitter`, so the classes come in transitively. If you use
+the plain JAR without the AAR in a minified app, add
+`-keep class org.treesitter.** { *; }` yourself.
+
+## Parsers
+Parser artifacts are plain JARs. Build their Android libraries and add them to
+your app's jniLibs:
+
+```bash
+./gradlew :tree-sitter-json:buildNative -PandroidAbis=arm64-v8a
+```
+
+```groovy
+android.sourceSets.main.jniLibs.srcDirs += ["../tree-sitter-ng/tree-sitter-json/src/main/jniLibs"]
+```
+
+or copy `tree-sitter-json/src/main/jniLibs/<abi>/libtree-sitter-json.so` into
+`app/src/main/jniLibs/<abi>/`.
+
+`minSdk` is 33 for now because the core uses `java.lang.ref.Cleaner`; support for
+older versions is planned. The `tree-sitter-lib` system property can point at a
+directory containing `lib<name>.so` files, or at one file, to load side-loaded
+libraries.
+
+`./gradlew androidSmokeTest -PandroidAbis=arm64-v8a` builds and runs
+`android-smoke/` on the connected device.
 
 # Developers: How to Add a Parser
 

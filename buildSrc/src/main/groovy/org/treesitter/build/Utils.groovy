@@ -115,17 +115,54 @@ abstract class Utils {
         return project.layout.projectDirectory.dir("src/main/resources/lib")
     }
 
-    static RegularFile jniOutFile(Project project, String target, String name){
-        String ext = libExt(target)
-        return jniOutDir(project).file("$target-$name.$ext")
-    }
+    private static final Map<String, String> ANDROID_ABI_TARGETS = [
+            "arm64-v8a"  : "aarch64-linux-android",
+            "armeabi-v7a": "armv7a-linux-androideabi",
+            "x86"        : "i686-linux-android",
+            "x86_64"     : "x86_64-linux-android",
+    ]
 
     static String[] treeSitterTargets(Project project){
         def props = (String) project.rootProject.properties.get("treeSitterTargets")
         if(props == null){
             throw new GradleException("Can't find `treeSitterTargets` in gradle.properties")
         }
-        return props.split(",")
+        def targets = props.split(",").collect { it.trim() }.findAll { it }
+        // `androidAbis` switches to an Android-only build of exactly those ABIs,
+        // so release/CI jobs do not need the desktop targets (and Zig).
+        def androidAbis = (String) project.rootProject.properties.get("androidAbis")
+        if(androidAbis != null && !androidAbis.trim().isEmpty()){
+            targets = []
+            androidAbis.split(",").each { abi ->
+                def target = androidTarget(abi.trim())
+                if(!targets.contains(target)){
+                    targets.add(target)
+                }
+            }
+        }
+        return targets as String[]
+    }
+
+    static String androidTarget(String abi){
+        def target = ANDROID_ABI_TARGETS.get(abi)
+        if(target == null){
+            throw new GradleException("Unsupported Android ABI: $abi")
+        }
+        return target
+    }
+
+    /**
+     * @return the ABI name for an Android build target, or {@code null} for other targets
+     */
+    static String androidAbi(String target){
+        if(!target.contains("android")){
+            return null
+        }
+        def abi = ANDROID_ABI_TARGETS.find { it.value == target }?.key
+        if(abi == null){
+            throw new GradleException("Unsupported Android target: $target")
+        }
+        return abi
     }
 
     static void removeWindowsDebugFiles(Project project){

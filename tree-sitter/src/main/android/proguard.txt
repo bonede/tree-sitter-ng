@@ -1,0 +1,7 @@
+# The JNI layer looks up org.treesitter classes, fields, constructors and
+# callback methods by name, so R8 must not rename or remove them.
+-keep class org.treesitter.** { *; }
+
+-keepclasseswithmembernames class * {
+    native <methods>;
+}

@@ -8,6 +8,16 @@
 
 #endif
 
+/*
+ * Android's NDK only defines JNI versions up to JNI_VERSION_1_6 and ART rejects
+ * JNI_OnLoad returning anything newer, while desktop JVMs accept 1.10.
+ */
+#if defined(__ANDROID__)
+#define TS_JNI_VERSION JNI_VERSION_1_6
+#else
+#define TS_JNI_VERSION JNI_VERSION_10
+#endif
+
 // TODO cache field, method at startup
 #define TS_NODE_CLASS_NAME "org/treesitter/TSNode"
 #define TS_NODE_SIGNATURE "Lorg/treesitter/TSNode;"
@@ -38,11 +48,24 @@ JavaVM* java_vm = NULL;
 
 jint JNI_OnLoad(JavaVM* vm, void* reserved) {
     java_vm = vm;
-    return JNI_VERSION_10;
+    return TS_JNI_VERSION;
 }
 
 jfieldID ts_jni_get_field_id(JNIEnv *env, jclass clz, const char *field_name, const char*field_type){
     return (*env)->GetFieldID(env, clz, field_name, field_type);
+}
+
+/*
+ * The descriptor field of java.io.FileDescriptor is named `fd` on desktop JVMs
+ * and `descriptor` on Android.
+ */
+jfieldID ts_jni_fd_field_id(JNIEnv *env, jclass fd_class){
+    jfieldID field = ts_jni_get_field_id(env, fd_class, "fd", "I");
+    if(field == NULL){
+        (*env)->ExceptionClear(env);
+        field = ts_jni_get_field_id(env, fd_class, "descriptor", "I");
+    }
+    return field;
 }
 
 jobject ts_node_to_obj(JNIEnv *env, TSNode ts_node){
@@ -255,7 +278,7 @@ JNIEXPORT void JNICALL Java_org_treesitter_TSParser_ts_1parser_1reset
 
 void ts_log(void *payload, TSLogType logType, const char *str){
     JNIEnv *env;
-    int ret = (*java_vm)->GetEnv(java_vm, (void **)&env, JNI_VERSION_10);
+    int ret = (*java_vm)->GetEnv(java_vm, (void **)&env, TS_JNI_VERSION);
     if (ret == JNI_EDETACHED) {
         ret = (*java_vm)->AttachCurrentThread(java_vm, (void **) &env, NULL);
         if (ret != 0) {
@@ -330,7 +353,9 @@ JNIEXPORT void JNICALL Java_org_treesitter_TSParser_ts_1parser_1print_1dot_1grap
      return;
    }
    jclass fd_class = (*env)->GetObjectClass(env, fd_object);
-   jlong fd = (*env)->GetIntField(env, fd_object, ts_jni_get_field_id(env, fd_class, "fd", "I"));
+   jfieldID fd_field = ts_jni_fd_field_id(env, fd_class);
+   if(fd_field == NULL) return;
+   jlong fd = (*env)->GetIntField(env, fd_object, fd_field);
    #ifdef _WIN32
 
    int handle = (*env)->GetLongField(env, fd_object, ts_jni_get_field_id(env, fd_class, "handle", "J"));
@@ -708,7 +733,9 @@ JNIEXPORT jboolean JNICALL Java_org_treesitter_TSParser_ts_1query_1cursor_1next_
 JNIEXPORT void JNICALL Java_org_treesitter_TSParser_ts_1tree_1print_1dot_1graph
   (JNIEnv *env, jclass clz, jlong tree_ptr, jobject fd_object){
     jclass fd_class = (*env)->GetObjectClass(env, fd_object);
-    jlong fd = (*env)->GetIntField(env, fd_object, ts_jni_get_field_id(env, fd_class, "fd", "I"));
+    jfieldID fd_field = ts_jni_fd_field_id(env, fd_class);
+    if(fd_field == NULL) return;
+    jlong fd = (*env)->GetIntField(env, fd_object, fd_field);
     #ifdef _WIN32
 
     int handle = (*env)->GetLongField(env, fd_object, ts_jni_get_field_id(env, fd_class, "handle", "J"));

@@ -1,5 +1,7 @@
 .gradle
 build/
+# Android native libraries are build outputs, published through AARs
+**/src/main/jniLibs/
 !gradle/wrapper/gradle-wrapper.jar
 !**/src/main/**/build/
 !**/src/test/**/build/

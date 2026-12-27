@@ -1,5 +1,6 @@
 
 import org.treesitter.build.GenTask
+import org.treesitter.build.Utils
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
@@ -43,6 +44,80 @@ subprojects {
         }
     }
 
+    def configurePom = { pom, String artifactName, String artifactDescription ->
+        pom.name = artifactName
+        pom.url = 'https://github.com/bonede/tree-sitter-ng'
+        pom.description = artifactDescription
+        pom.licenses {
+            license {
+                name = 'MIT'
+            }
+        }
+        pom.scm {
+            connection = 'scm:git:https://github.com/bonede/tree-sitter-ng.git'
+            developerConnection = 'scm:git:https://github.com/bonede/tree-sitter-ng.git'
+            url = 'https://github.com/bonede/tree-sitter-ng'
+        }
+        pom.developers {
+            developer {
+                id = 'bonede'
+                name = 'Wang Liang'
+                email = 'bonede@qq.com'
+            }
+        }
+    }
+
+    if (project.name == 'tree-sitter') {
+        // The AAR only ships native libraries; classes come from the tree-sitter
+        // JAR it depends on. An empty classes.jar keeps the AAR well formed.
+        def androidEmptyClasses = layout.buildDirectory.dir('android-empty-classes')
+        tasks.register('androidClassesJar', Jar) {
+            archiveBaseName = "${project.name}-android-classes"
+            destinationDirectory = layout.buildDirectory.dir('android-aar')
+            from(androidEmptyClasses)
+            doFirst {
+                androidEmptyClasses.get().asFile.mkdirs()
+            }
+        }
+
+        def androidAarAbis = Utils.treeSitterTargets(project)
+                .findAll { it.contains('android') }
+                .collect { Utils.androidAbi(it) }
+
+        tasks.register('androidAar', Zip) {
+            group = 'publishing'
+            description = 'Bundle Android native libraries into an AAR'
+            dependsOn 'buildNative'
+            archiveBaseName = "${project.name}-android"
+            archiveExtension = 'aar'
+            destinationDirectory = layout.buildDirectory.dir('android-aar')
+            from(tasks.named('androidClassesJar').flatMap { it.archiveFile }) {
+                rename { 'classes.jar' }
+            }
+            from('src/main/android') {
+                include 'AndroidManifest.xml'
+                include 'proguard.txt'
+            }
+            into('jni') {
+                // Only package the ABIs of the current build; stale jniLibs
+                // directories from earlier builds must not leak into the AAR.
+                from('src/main/jniLibs') {
+                    androidAarAbis.each { abi ->
+                        include "$abi/**"
+                    }
+                }
+            }
+            doFirst {
+                androidAarAbis.each { abi ->
+                    if (fileTree("src/main/jniLibs/$abi") { include '*.so' }.files.isEmpty()) {
+                        throw new GradleException(
+                                "No libraries for $abi; run buildNative with -PandroidAbis=${androidAarAbis.join(',')}")
+                    }
+                }
+            }
+        }
+    }
+
     publishing {
         repositories {
             maven {
@@ -62,24 +137,24 @@ subprojects {
             maven(MavenPublication) {
                 from components.java
                 pom {
-                    name = project.name
-                    url = 'https://github.com/bonede/tree-sitter-ng'
-                    description = "Next generation Tree Sitter Java binding"
-                    licenses {
-                        license {
-                            name = 'MIT'
-                        }
-                    }
-                    scm {
-                        connection = 'scm:git:https://github.com/bonede/tree-sitter-ng.git'
-                        developerConnection = 'scm:git:https://github.com/bonede/tree-sitter-ng.git'
-                        url = 'https://github.com/bonede/tree-sitter-ng'
-                    }
-                    developers {
-                        developer {
-                            id = 'bonede'
-                            name = 'Wang Liang'
-                            email = 'bonede@qq.com'
+                    configurePom(delegate, project.name, "Next generation Tree Sitter Java binding")
+                }
+            }
+            if (project.name == 'tree-sitter') {
+                androidAar(MavenPublication) {
+                    artifactId = "${project.name}-android"
+                    artifact tasks.named('androidAar')
+                    pom {
+                        configurePom(delegate, "${project.name}-android", "Android native libraries for tree-sitter")
+                        packaging = 'aar'
+                        withXml {
+                            def dependency = asNode()
+                                    .appendNode('dependencies')
+                                    .appendNode('dependency')
+                            dependency.appendNode('groupId', 'io.github.bonede')
+                            dependency.appendNode('artifactId', 'tree-sitter')
+                            dependency.appendNode('version', project.version)
+                            dependency.appendNode('scope', 'compile')
                         }
                     }
                 }
@@ -113,8 +188,13 @@ subprojects {
 
     tasks.register('buildNative', BuildNativeTask) {
         zigExe = rootProject.downloadZig.zigExe
-        dependsOn downloadSource, rootProject.downloadZig
-        if (((String) rootProject.properties.get("treeSitterTargets")).contains("android")) {
+        dependsOn downloadSource
+        def nativeTargets = Utils.treeSitterTargets(project)
+        // Android targets are compiled with the NDK toolchain, Zig is only needed otherwise
+        if (nativeTargets.any { !it.contains("android") }) {
+            dependsOn rootProject.downloadZig
+        }
+        if (nativeTargets.any { it.contains("android") }) {
             dependsOn rootProject.downloadAndroidNdk
         }
     }
@@ -143,6 +223,30 @@ tasks.register('downloadZig', DownloadZigTask){
 }
 
 tasks.register('downloadAndroidNdk', DownloadAndroidNdkTask)
+
+tasks.register('androidSmokeTest') {
+    group = "verification"
+    description = "Build, install and run the Android smoke test on the connected device"
+    dependsOn ':tree-sitter:buildNative', ':tree-sitter-json:buildNative'
+    doLast {
+        if (System.getProperty("os.name").toLowerCase().contains("windows")) {
+            throw new GradleException("androidSmokeTest requires a POSIX shell")
+        }
+        def smoke = providers.exec {
+            commandLine "bash", file("android-smoke/run.sh").absolutePath
+            ignoreExitValue = true
+        }
+        def result = smoke.result.get()
+        logger.lifecycle(smoke.standardOutput.asText.get().trim())
+        def errors = smoke.standardError.asText.get().trim()
+        if (!errors.isEmpty()) {
+            logger.error(errors)
+        }
+        if (result.exitValue != 0) {
+            throw new GradleException("androidSmokeTest failed with exit code ${result.exitValue}")
+        }
+    }
+}
 
 tasks.register("gen", GenTask) {
     group = "build setup"

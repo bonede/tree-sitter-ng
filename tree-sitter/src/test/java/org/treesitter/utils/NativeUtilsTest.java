@@ -61,6 +61,29 @@ class NativeUtilsTest {
     }
 
     @Test
+    void androidAbiMapping() throws Exception {
+        Method androidAbi = NativeUtils.class.getDeclaredMethod("androidAbi");
+        androidAbi.setAccessible(true);
+        String oldOsArch = System.getProperty("os.arch");
+        try {
+            assertAbi(androidAbi, "aarch64", "arm64-v8a");
+            assertAbi(androidAbi, "armv7l", "armeabi-v7a");
+            assertAbi(androidAbi, "arm", "armeabi-v7a");
+            assertAbi(androidAbi, "i686", "x86");
+            assertAbi(androidAbi, "x86", "x86");
+            assertAbi(androidAbi, "x86_64", "x86_64");
+            assertAbi(androidAbi, "amd64", "x86_64");
+        } finally {
+            restoreProperty("os.arch", oldOsArch);
+        }
+    }
+
+    private static void assertAbi(Method androidAbi, String arch, String expected) throws Exception {
+        System.setProperty("os.arch", arch);
+        assertEquals(expected, androidAbi.invoke(null));
+    }
+
+    @Test
     void fullLibNameUsesAndroidTarget() throws Exception {
         String oldOsName = System.getProperty("os.name");
         String oldOsArch = System.getProperty("os.arch");

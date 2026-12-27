@@ -1,27 +1,71 @@
 package org.treesitter.utils;
 
-import org.treesitter.TSParser;
-
-import java.io.*;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
 
 public abstract class NativeUtils {
+    private static final String LIB_PATH_PROPERTY = "tree-sitter-lib";
     private static final Set<String> loadedLibs = new HashSet<>();
+
+    private static boolean isAndroid(){
+        String vmName = System.getProperty("java.vm.name", "").toLowerCase(Locale.ROOT);
+        String runtimeName = System.getProperty("java.runtime.name", "").toLowerCase(Locale.ROOT);
+        return vmName.contains("dalvik") || runtimeName.contains("android");
+    }
+
+    /**
+     * The Android ABI directory name for the current process.
+     *
+     * @return one of {@code arm64-v8a}, {@code armeabi-v7a}, {@code x86} or {@code x86_64}
+     */
+    private static String androidAbi(){
+        String archName = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
+        if(archName.contains("aarch64") || archName.contains("arm64")){
+            return "arm64-v8a";
+        }else if(archName.contains("armv7") || archName.contains("armv6")
+                || archName.contains("armv5") || archName.equals("arm")){
+            return "armeabi-v7a";
+        }else if(archName.equals("i686") || archName.equals("x86") || archName.contains("i386")){
+            return "x86";
+        }else if(archName.contains("x86_64") || archName.contains("amd64")){
+            return "x86_64";
+        }else{
+            throw new RuntimeException(String.format("Does not support Android arch: %s", archName));
+        }
+    }
+
+    /**
+     * Converts a canonical library name such as {@code lib/tree-sitter} to the
+     * Android library name {@code tree-sitter} used by {@link System#loadLibrary(String)}.
+     */
+    private static String androidLibraryName(String libName){
+        String name = libName.replace('\\', '/');
+        int slash = name.lastIndexOf('/');
+        if(slash >= 0){
+            name = name.substring(slash + 1);
+        }
+        int dot = name.lastIndexOf('.');
+        if(dot > 0){
+            name = name.substring(0, dot);
+        }
+        return name;
+    }
+
     private static String getFullLibName(String libName){
-        String osName = System.getProperty("os.name").toLowerCase();
-        String archName = System.getProperty("os.arch").toLowerCase();
-        String vmName = System.getProperty("java.vm.name", "").toLowerCase();
-        String runtimeName = System.getProperty("java.runtime.name", "").toLowerCase();
+        String osName = System.getProperty("os.name").toLowerCase(Locale.ROOT);
+        String archName = System.getProperty("os.arch").toLowerCase(Locale.ROOT);
         String ext;
         String os;
         String arch;
 
-        boolean isAndroid = vmName.contains("dalvik") || runtimeName.contains("android");
-        if (isAndroid) {
+        if (isAndroid()) {
             ext = "so";
             os = "linux-android";
         } else if(osName.contains("windows")){
@@ -57,30 +101,23 @@ public abstract class NativeUtils {
     }
 
     /**
-     * Load native lib from class path by name convention. <br>
-     *
-     * This action is process safe and thread safe.
-     *
-     * <p>Name convention: <code>arch-os-name.ext</code>
-     * <p><code>arch</code>
-     * <ol>
-     *     <li>x64: <code>x86_64</code></li>
-     *     <li>arm64: <code>aarch64</code></li>
-     * </ol>
-     * @param libName Canonical name of the library. e.g. 'lib/foo', 'bar'
-     */
-    /**
-     * Get the path of the native lib. If the lib is in the classpath, it will be
-     * extracted to a temporary directory.
+     * Get the path of the native lib, extracting it from the classpath to a
+     * temporary directory if needed. Not supported on Android, where libraries
+     * must be packaged in the APK; use {@link #loadLib(String)} instead.
      *
      * @param libName Canonical name of the library. e.g. 'lib/foo', 'bar'
      * @return The path of the native lib.
      */
     public synchronized static Path libFile(String libName) {
+        if (isAndroid()) {
+            throw new UnsupportedOperationException(
+                "Native libraries cannot be extracted into the application data directory on Android. " +
+                "Package lib" + androidLibraryName(libName) + ".so under jniLibs/<abi>/ and call loadLib instead.");
+        }
         String fullLibName = getFullLibName(libName);
 
         // Check for user-defined library path
-        String userDefinedPath = System.getProperty("tree-sitter-lib");
+        String userDefinedPath = System.getProperty(LIB_PATH_PROPERTY);
         if (userDefinedPath != null) {
             Path customPath = Path.of(userDefinedPath).resolve(fullLibName);
             if (Files.exists(customPath)) {
@@ -106,24 +143,64 @@ public abstract class NativeUtils {
     }
 
     /**
-     * Load native lib from class path by name convention. <br>
+     * Load a native library. Thread and process safe.
      *
-     * This action is process safe and thread safe.
+     * <p>On Android the library is loaded with {@link System#loadLibrary(String)}
+     * from the APK; the {@code tree-sitter-lib} system property can point at a
+     * directory containing {@code lib<name>.so} or at the file itself to override
+     * that. On other platforms the library is extracted from the classpath using
+     * the {@code arch-os-name.ext} naming convention.
      *
-     * <p>Name convention: <code>arch-os-name.ext</code>
-     * <p><code>arch</code>
-     * <ol>
-     *     <li>x64: <code>x86_64</code></li>
-     *     <li>arm64: <code>aarch64</code></li>
-     * </ol>
      * @param libName Canonical name of the library. e.g. 'lib/foo', 'bar'
      */
     public synchronized static void loadLib(String libName) {
         if (loadedLibs.contains(libName)) {
             return;
         }
-        Path path = libFile(libName);
-        System.load(path.toAbsolutePath().toString());
+        if (isAndroid()) {
+            loadAndroidLib(libName);
+        } else {
+            Path path = libFile(libName);
+            System.load(path.toAbsolutePath().toString());
+        }
         loadedLibs.add(libName);
+    }
+
+    private static void loadAndroidLib(String libName) {
+        String libraryName = androidLibraryName(libName);
+        File override = androidLibOverride(libraryName);
+        if (override != null) {
+            System.load(override.getAbsolutePath());
+            return;
+        }
+        try {
+            System.loadLibrary(libraryName);
+        } catch (UnsatisfiedLinkError e) {
+            String abi;
+            try {
+                abi = androidAbi();
+            } catch (RuntimeException ignored) {
+                abi = "<unknown>";
+            }
+            UnsatisfiedLinkError error = new UnsatisfiedLinkError(
+                "Failed to load Android native library 'lib" + libraryName + ".so' for ABI " + abi + ". " +
+                "Package it under src/main/jniLibs/" + abi + "/ (or jni/" + abi + "/ in an AAR), " +
+                "or point -D" + LIB_PATH_PROPERTY + "=<dir|file> at it.");
+            error.initCause(e);
+            throw error;
+        }
+    }
+
+    private static File androidLibOverride(String libraryName) {
+        String userDefinedPath = System.getProperty(LIB_PATH_PROPERTY);
+        if (userDefinedPath == null || userDefinedPath.isEmpty()) {
+            return null;
+        }
+        File candidate = new File(userDefinedPath);
+        if (candidate.isFile()) {
+            return candidate;
+        }
+        File inDir = new File(candidate, "lib" + libraryName + ".so");
+        return inDir.isFile() ? inDir : null;
     }
 }

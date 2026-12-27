@@ -50,5 +50,11 @@ jobs:
     - name: Install Android NDK
       run: |
         "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;${ANDROID_NDK_VERSION}"
-    - name: Build Android native library
-      run: ./gradlew :tree-sitter:buildNative -PtreeSitterTargets=aarch64-linux-android --stacktrace
+    - name: Build Android native libraries (4 ABIs)
+      run: ./gradlew :tree-sitter:buildNative -PandroidAbis=arm64-v8a,armeabi-v7a,x86,x86_64 --stacktrace
+    - name: Verify Android native libraries
+      run: bash android-smoke/verify-abis.sh arm64-v8a armeabi-v7a x86 x86_64
+    - name: Build Android AAR
+      run: ./gradlew :tree-sitter:androidAar -PandroidAbis=arm64-v8a,armeabi-v7a,x86,x86_64 --stacktrace
+    - name: Check Android AAR contents
+      run: bash android-smoke/verify-aar.sh
